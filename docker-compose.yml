@@ -1,0 +1,94 @@
+services:
+  rabbitmq:
+    # 1. Image Strategy: Sử dụng version cụ thể + Alpine để tối ưu dung lượng & bảo mật
+    image: rabbitmq:4-management-alpine
+
+    # 2. Identity: QUAN TRỌNG NHẤT. Cố định hostname để RabbitMQ tìm lại được index dữ liệu cũ khi container restart.
+    hostname: rabbit-dev-01
+    container_name: rabbitmq-server
+
+    # 3. Resilience: Luôn tự khởi động lại trừ khi tắt thủ công
+    restart: unless-stopped
+
+    # 4. Security & Configuration
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBIT_USER:-admin}
+      - RABBITMQ_DEFAULT_PASS=${RABBIT_PASS:-ComplexPassword123!}
+
+    # 5. Networking
+    ports:
+      - "5672:5672" # AMQP protocol (App connect vào đây)
+      - "15672:15672" # Management UI
+      - "15692:15692" # Prometheus Metrics (Chuẩn bị sẵn cho Monitor)
+
+    # 6. Persistence Strategy
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./config/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./config/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+
+    # 7. Healthcheck (SRE standard): Đảm bảo App không gửi request khi Rabbit chưa sẵn sàng
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+    # 8. Resource Quota: Ngăn chặn RabbitMQ "ăn" hết RAM của Host nếu có memory leak
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          memory: 1G
+
+  producer-api:
+    # 1. Build Context: Trỏ vào thư mục chứa code Node.js
+    build:
+      context: ./producer-app
+      dockerfile: Dockerfile
+
+    container_name: producer-gateway
+
+    # 2. Resilience: Tự động restart
+    restart: unless-stopped
+
+    # 3. Security & Config
+    environment:
+      - PORT=3000
+      - RABBIT_HOST=rabbitmq
+      - RABBIT_PORT=5672
+      - RABBIT_USER=${RABBIT_USER:-admin}
+      - RABBIT_PASS=${RABBIT_PASS:-ComplexPassword123!}
+      - ALLOWED_QUEUES=${ALLOWED_QUEUES:-ai_tasks,email_tasks}
+
+    # 4. Networking:
+    ports:
+      - "3000:3000"
+
+    # 5. Dependency Management (SRE Standard):
+    # Chỉ khởi động Producer khi RabbitMQ đã báo trạng thái "healthy"
+    # Điều này loại bỏ hoàn toàn lỗi "ECONNREFUSED" khi khởi động cụm.
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+    # 6. Resource Quota (Nhẹ nhàng cho Node.js)
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+        reservations:
+          memory: 128M
+
+# 7. Storage Driver Configuration
+volumes:
+  rabbitmq_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /docker/rabbitmq/data

@@ -1,0 +1,9 @@
+{
+  "name": "producer-app",
+  "version": "1.0.0",
+  "main": "server.js",
+  "dependencies": {
+    "amqplib": "^0.10.9",
+    "express": "^5.2.1"
+  }
+}
